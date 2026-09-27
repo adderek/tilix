@@ -244,6 +244,8 @@ private:
     SimpleAction saPaste;
     SimpleAction saAdvancedPaste;
     Popover pmContext;
+    // Title of the fold header under the right-click that opened pmContext.
+    string foldTitleAtClick;
 
     SimpleAction saMaximize;
 
@@ -637,6 +639,11 @@ private:
         registerAction(group, ACTION_PREFIX, ACTION_COPY_LINK, null, delegate(GVariant, SimpleAction) {
             if (match.match) {
                 Clipboard.get(null).setText(match.match, to!int(match.match.length));
+            }
+        });
+        registerAction(group, ACTION_PREFIX, ACTION_COPY_FOLD_TITLE, null, delegate(GVariant, SimpleAction) {
+            if (foldTitleAtClick.length > 0) {
+                Clipboard.get(null).setText(foldTitleAtClick, to!int(foldTitleAtClick.length));
             }
         });
         registerAction(group, ACTION_PREFIX, ACTION_OPEN_LINK, null, delegate(GVariant, SimpleAction) {
@@ -1192,6 +1199,7 @@ private:
         });
 
         vteHandlers ~= vte.addOnPopupMenu(delegate(Widget) {
+            foldTitleAtClick = null;
             showContextPopover();
             return true;
         });
@@ -2235,6 +2243,12 @@ private:
             mmContext.appendSection(null, linkSection);
         }
 
+        if (foldTitleAtClick.length > 0) {
+            GMenu foldSection = new GMenu();
+            foldSection.append(_("Copy Fold Title"), getActionDetailedName(ACTION_PREFIX, ACTION_COPY_FOLD_TITLE));
+            mmContext.appendSection(null, foldSection);
+        }
+
         //Add split buttons
         GMenuItem buttons = createAddButtons();
         mmContext.appendItem(buttons);
@@ -2278,7 +2292,16 @@ private:
             mmContext.appendItem(clipItem);
         }
         //Check if titlebar is hidden and add extra items
-        if (!bTitle.isVisible()) {
+        if (bTitle.isVisible()) {
+            //When the titlebar is visible the "Other" submenu below is not added
+            //to this menu, so surface the reset actions directly. They are the
+            //recovery path when an app leaves the terminal in a broken state,
+            //e.g. mouse tracking still on after an SSH session drops.
+            GMenu resetSection = new GMenu();
+            resetSection.append(_("Reset"), getActionDetailedName(ACTION_PREFIX, ACTION_RESET));
+            resetSection.append(_("Reset and Clear"), getActionDetailedName(ACTION_PREFIX, ACTION_RESET_AND_CLEAR));
+            mmContext.appendSection(null, resetSection);
+        } else {
             GMenu windowSection = new GMenu();
             windowSection.append(terminalWindowState == TerminalWindowState.MAXIMIZED ? _("Restore") : _("Maximize"), getActionDetailedName(ACTION_PREFIX, ACTION_MAXIMIZE));
             windowSection.append(_("Close"), getActionDetailedName(ACTION_PREFIX, ACTION_CLOSE));
@@ -2411,6 +2434,9 @@ private:
                     return true;
 
                 widget.grabFocus();
+                // Fold header is a VTE overlay, not grid text: capture its title
+                // here so the context menu can offer copying it.
+                foldTitleAtClick = vte.tilixFoldTitleAt(event.button.y);
                 showContextPopover(event);
                 return true;
             case MouseButton.MIDDLE:

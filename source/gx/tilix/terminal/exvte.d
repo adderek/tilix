@@ -459,6 +459,19 @@ static if (COMPILE_VTE_BACKGROUND_COLOR) {
         return c_vte_terminal_tilix_toggle_fold_at(vteTerminal, x, y);
     }
 
+    /**
+     * Title of the fold whose header is on the row at widget-relative
+     * pixel y (any column, open or finished fold), or null if none.
+     */
+    string tilixFoldTitleAt(double y) {
+        import glib.c.functions : g_free;
+        char* raw = c_vte_terminal_tilix_fold_title_at(vteTerminal, y);
+        if (raw is null) return null;
+        scope(exit) g_free(raw);
+        import std.string : fromStringz;
+        return fromStringz(raw).idup;
+    }
+
     string tilixGetFoldDebugInfo() {
         import glib.c.functions : g_free;
         char* raw = c_vte_terminal_tilix_get_fold_debug_info(vteTerminal);
@@ -481,6 +494,7 @@ __gshared extern(C) {
 	long function(VteTerminal* terminal, int y) c_vte_terminal_tilix_row_at_y;
 	long function(VteTerminal* terminal, double x, double y) c_vte_terminal_tilix_fold_header_at;
 	long function(VteTerminal* terminal, double x, double y) c_vte_terminal_tilix_toggle_fold_at;
+	char* function(VteTerminal* terminal, double y) c_vte_terminal_tilix_fold_title_at;
 	char* function(VteTerminal* terminal) c_vte_terminal_tilix_get_fold_debug_info;
 
 	static if (COMPILE_VTE_BACKGROUND_COLOR) {
@@ -494,6 +508,7 @@ alias vte_terminal_tilix_set_fold_state = c_vte_terminal_tilix_set_fold_state;
 alias vte_terminal_tilix_row_at_y = c_vte_terminal_tilix_row_at_y;
 alias vte_terminal_tilix_fold_header_at = c_vte_terminal_tilix_fold_header_at;
 alias vte_terminal_tilix_toggle_fold_at = c_vte_terminal_tilix_toggle_fold_at;
+alias vte_terminal_tilix_fold_title_at = c_vte_terminal_tilix_fold_title_at;
 alias vte_terminal_tilix_get_fold_debug_info = c_vte_terminal_tilix_get_fold_debug_info;
 
 static if (COMPILE_VTE_BACKGROUND_COLOR) {
@@ -507,6 +522,7 @@ shared static this() {
 	Linker.link(vte_terminal_tilix_row_at_y, "vte_terminal_tilix_row_at_y", LIBRARY_VTE);
 	Linker.link(vte_terminal_tilix_fold_header_at, "vte_terminal_tilix_fold_header_at", LIBRARY_VTE);
 	Linker.link(vte_terminal_tilix_toggle_fold_at, "vte_terminal_tilix_toggle_fold_at", LIBRARY_VTE);
+	Linker.link(vte_terminal_tilix_fold_title_at, "vte_terminal_tilix_fold_title_at", LIBRARY_VTE);
 	Linker.link(vte_terminal_tilix_get_fold_debug_info, "vte_terminal_tilix_get_fold_debug_info", LIBRARY_VTE);
 
 	static if (COMPILE_VTE_BACKGROUND_COLOR) {
