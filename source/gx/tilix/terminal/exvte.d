@@ -480,6 +480,38 @@ static if (COMPILE_VTE_BACKGROUND_COLOR) {
         import std.string : fromStringz;
         return fromStringz(raw).idup;
     }
+
+    /**
+     * Closes (aborts) the innermost open fold, if any.
+     * Returns true if a fold was closed.
+     */
+    bool tilixCloseInnermostFold() {
+        return c_vte_terminal_tilix_close_innermost_fold(vteTerminal) != 0;
+    }
+
+    /**
+     * Closes (aborts) all open folds, outermost first.
+     * Returns the number of folds closed, or -1 on error.
+     */
+    long tilixCloseAllFolds() {
+        return c_vte_terminal_tilix_close_all_folds(vteTerminal);
+    }
+
+    /**
+     * Sets the collapsed state on all finished folds with content.
+     * Returns the number of folds changed, or -1 on error.
+     */
+    long tilixSetAllFoldsCollapsed(bool collapsed) {
+        return c_vte_terminal_tilix_set_all_folds_collapsed(vteTerminal, collapsed ? 1 : 0);
+    }
+
+    /**
+     * Counts fold records; if openOnly is true, only counts open folds.
+     * Returns the count, or -1 on error.
+     */
+    long tilixCountFolds(bool openOnly) {
+        return c_vte_terminal_tilix_count_folds(vteTerminal, openOnly ? 1 : 0);
+    }
 }
 
 private:
@@ -496,6 +528,10 @@ __gshared extern(C) {
 	long function(VteTerminal* terminal, double x, double y) c_vte_terminal_tilix_toggle_fold_at;
 	char* function(VteTerminal* terminal, double y) c_vte_terminal_tilix_fold_title_at;
 	char* function(VteTerminal* terminal) c_vte_terminal_tilix_get_fold_debug_info;
+	int function(VteTerminal* terminal) c_vte_terminal_tilix_close_innermost_fold;
+	long function(VteTerminal* terminal) c_vte_terminal_tilix_close_all_folds;
+	long function(VteTerminal* terminal, int collapsed) c_vte_terminal_tilix_set_all_folds_collapsed;
+	long function(VteTerminal* terminal, int open_only) c_vte_terminal_tilix_count_folds;
 
 	static if (COMPILE_VTE_BACKGROUND_COLOR) {
 		void function(VteTerminal* terminal, GdkRGBA* color) c_vte_terminal_get_color_background_for_draw;
@@ -510,6 +546,10 @@ alias vte_terminal_tilix_fold_header_at = c_vte_terminal_tilix_fold_header_at;
 alias vte_terminal_tilix_toggle_fold_at = c_vte_terminal_tilix_toggle_fold_at;
 alias vte_terminal_tilix_fold_title_at = c_vte_terminal_tilix_fold_title_at;
 alias vte_terminal_tilix_get_fold_debug_info = c_vte_terminal_tilix_get_fold_debug_info;
+alias vte_terminal_tilix_close_innermost_fold = c_vte_terminal_tilix_close_innermost_fold;
+alias vte_terminal_tilix_close_all_folds = c_vte_terminal_tilix_close_all_folds;
+alias vte_terminal_tilix_set_all_folds_collapsed = c_vte_terminal_tilix_set_all_folds_collapsed;
+alias vte_terminal_tilix_count_folds = c_vte_terminal_tilix_count_folds;
 
 static if (COMPILE_VTE_BACKGROUND_COLOR) {
 	alias vte_terminal_get_color_background_for_draw = c_vte_terminal_get_color_background_for_draw;
@@ -524,6 +564,10 @@ shared static this() {
 	Linker.link(vte_terminal_tilix_toggle_fold_at, "vte_terminal_tilix_toggle_fold_at", LIBRARY_VTE);
 	Linker.link(vte_terminal_tilix_fold_title_at, "vte_terminal_tilix_fold_title_at", LIBRARY_VTE);
 	Linker.link(vte_terminal_tilix_get_fold_debug_info, "vte_terminal_tilix_get_fold_debug_info", LIBRARY_VTE);
+	Linker.link(vte_terminal_tilix_close_innermost_fold, "vte_terminal_tilix_close_innermost_fold", LIBRARY_VTE);
+	Linker.link(vte_terminal_tilix_close_all_folds, "vte_terminal_tilix_close_all_folds", LIBRARY_VTE);
+	Linker.link(vte_terminal_tilix_set_all_folds_collapsed, "vte_terminal_tilix_set_all_folds_collapsed", LIBRARY_VTE);
+	Linker.link(vte_terminal_tilix_count_folds, "vte_terminal_tilix_count_folds", LIBRARY_VTE);
 
 	static if (COMPILE_VTE_BACKGROUND_COLOR) {
 		Linker.link(vte_terminal_get_color_background_for_draw, "vte_terminal_get_color_background_for_draw", LIBRARY_VTE);

@@ -247,6 +247,11 @@ private:
     // Title of the fold header under the right-click that opened pmContext.
     string foldTitleAtClick;
 
+    SimpleAction saFoldCollapseAll;
+    SimpleAction saFoldExpandAll;
+    SimpleAction saFoldCloseInnermost;
+    SimpleAction saFoldCloseAll;
+
     SimpleAction saMaximize;
 
     GSettings gsProfile;
@@ -646,6 +651,40 @@ private:
                 Clipboard.get(null).setText(foldTitleAtClick, to!int(foldTitleAtClick.length));
             }
         });
+
+        //Fold recovery actions, no shortcuts, context menu only
+        saFoldCollapseAll = registerAction(group, ACTION_PREFIX, ACTION_FOLD_COLLAPSE_ALL, null, delegate(GVariant, SimpleAction) {
+            vte.tilixSetAllFoldsCollapsed(true);
+            // VTE emits no signal for a bulk collapse/expand; sync the D mirror ourselves.
+            foreach (id, ref fold; _folds) {
+                if (fold.endRow > fold.headerRow + 1) fold.collapsed = true;
+            }
+            foreach (ref fold; _foldHistory) {
+                if (fold.endRow > fold.headerRow + 1) fold.collapsed = true;
+            }
+            tracef("Collapsed all folds");
+        });
+        saFoldExpandAll = registerAction(group, ACTION_PREFIX, ACTION_FOLD_EXPAND_ALL, null, delegate(GVariant, SimpleAction) {
+            vte.tilixSetAllFoldsCollapsed(false);
+            foreach (id, ref fold; _folds) {
+                if (fold.endRow > fold.headerRow + 1) fold.collapsed = false;
+            }
+            foreach (ref fold; _foldHistory) {
+                if (fold.endRow > fold.headerRow + 1) fold.collapsed = false;
+            }
+            tracef("Expanded all folds");
+        });
+        saFoldCloseInnermost = registerAction(group, ACTION_PREFIX, ACTION_FOLD_CLOSE_INNERMOST, null, delegate(GVariant, SimpleAction) {
+            // VTE emits tilix-fold-end (summary=aborted), which updates the D mirror.
+            vte.tilixCloseInnermostFold();
+            tracef("Closed innermost fold");
+        });
+        saFoldCloseAll = registerAction(group, ACTION_PREFIX, ACTION_FOLD_CLOSE_ALL, null, delegate(GVariant, SimpleAction) {
+            // VTE emits tilix-fold-end (summary=aborted) per fold, which updates the D mirror.
+            vte.tilixCloseAllFolds();
+            tracef("Closed all open folds");
+        });
+
         registerAction(group, ACTION_PREFIX, ACTION_OPEN_LINK, null, delegate(GVariant, SimpleAction) {
             if (match.match) {
                 openURI(match);
@@ -2247,6 +2286,30 @@ private:
             GMenu foldSection = new GMenu();
             foldSection.append(_("Copy Fold Title"), getActionDetailedName(ACTION_PREFIX, ACTION_COPY_FOLD_TITLE));
             mmContext.appendSection(null, foldSection);
+        }
+
+        if (vte !is null && vte.tilixCountFolds(false) > 0) {
+            long open = vte.tilixCountFolds(true);
+            if (saFoldCloseInnermost !is null) saFoldCloseInnermost.setEnabled(open > 0);
+            if (saFoldCloseAll !is null) saFoldCloseAll.setEnabled(open > 0);
+
+            GMenu foldsMenu = new GMenu();
+
+            GMenu foldsCollapseSection = new GMenu();
+            foldsCollapseSection.append(_("Collapse All Folds"), getActionDetailedName(ACTION_PREFIX, ACTION_FOLD_COLLAPSE_ALL));
+            foldsCollapseSection.append(_("Expand All Folds"), getActionDetailedName(ACTION_PREFIX, ACTION_FOLD_EXPAND_ALL));
+            foldsMenu.appendSection(null, foldsCollapseSection);
+
+            GMenu foldsCloseSection = new GMenu();
+            foldsCloseSection.append(_("Close Innermost Fold"), getActionDetailedName(ACTION_PREFIX, ACTION_FOLD_CLOSE_INNERMOST));
+            foldsCloseSection.append(_("Close All Open Folds"), getActionDetailedName(ACTION_PREFIX, ACTION_FOLD_CLOSE_ALL));
+            foldsMenu.appendSection(null, foldsCloseSection);
+
+            GMenu foldsResetSection = new GMenu();
+            foldsResetSection.append(_("Reset and Clear Terminal"), getActionDetailedName(ACTION_PREFIX, ACTION_RESET_AND_CLEAR));
+            foldsMenu.appendSection(null, foldsResetSection);
+
+            mmContext.appendSubmenu(_("Folds"), foldsMenu);
         }
 
         //Add split buttons
