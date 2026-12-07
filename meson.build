@@ -118,6 +118,9 @@ executable('tilix',
     d_args: d_extra_args,
     d_module_versions: ['StdLoggerDisableTrace'],
     link_args: d_link_args,
+    # Patched VTE (fold/bell signals) lives in /usr/local/lib and must win over
+    # the stock /usr/lib one; meson install otherwise strips the rpath.
+    install_rpath: '/usr/local/lib:/usr/lib',
     install : true
 )
 
