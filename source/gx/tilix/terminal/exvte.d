@@ -465,7 +465,20 @@ static if (COMPILE_VTE_BACKGROUND_COLOR) {
      */
     string tilixFoldTitleAt(double y) {
         import glib.c.functions : g_free;
-        char* raw = c_vte_terminal_tilix_fold_title_at(vteTerminal, y);
+        char* raw;
+        // An older libvte without this symbol gets GtkD's unsupported-symbol
+        // stub, which throws an Error; uncaught it would kill Tilix on every
+        // right-click. Degrade to "no fold title" instead.
+        try {
+            raw = c_vte_terminal_tilix_fold_title_at(vteTerminal, y);
+        } catch (Error e) {
+            static bool warned;
+            if (!warned) {
+                warned = true;
+                warning("vte_terminal_tilix_fold_title_at unavailable in libvte: " ~ e.msg);
+            }
+            return null;
+        }
         if (raw is null) return null;
         scope(exit) g_free(raw);
         import std.string : fromStringz;

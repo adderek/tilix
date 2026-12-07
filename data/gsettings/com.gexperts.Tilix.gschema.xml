@@ -710,9 +710,9 @@
     </key>
     <key name="terminal-padding" type="i">
       <range min="0" max="20"/>
-      <default>2</default>
+      <default>4</default>
       <summary>Inner padding around terminal content in pixels</summary>
-      <description>Adds padding between the terminal frame/border and the terminal content, preventing the active border from obscuring text or the cursor.</description>
+      <description>Adds padding between the terminal frame/border and the terminal content, preventing the active border from obscuring text or the cursor. The active frame covers pixels 1-3 and the bell frame pixels 1-4 from the edge, so values below 4 can hide a bar cursor in the first column.</description>
     </key>
     <!--Transparency-->
     <key name="background-transparency-percent" type="i">
