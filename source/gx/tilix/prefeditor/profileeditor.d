@@ -89,26 +89,39 @@ private:
     GSettings gsProfile;
     ProfileInfo profile;
     Notebook nb;
+    ProfilePage[] pages;
+
+    // Each page scrolls vertically: the General page alone is taller than a
+    // 1080 px screen, and without scrolling its lower options are unreachable.
+    void addPage(ProfilePage page, string title) {
+        ScrolledWindow sw = new ScrolledWindow();
+        sw.setPolicy(PolicyType.NEVER, PolicyType.AUTOMATIC);
+        sw.setPropagateNaturalHeight(true);
+        sw.setShadowType(ShadowType.NONE);
+        sw.add(page);
+        nb.appendPage(sw, title);
+        pages ~= page;
+    }
 
     void createUI() {
         nb = new Notebook();
         nb.setHexpand(true);
         nb.setVexpand(true);
         nb.setShowBorder(false);
-        nb.appendPage(new GeneralPage(this), _("General"));
-        nb.appendPage(new CommandPage(), _("Command"));
-        nb.appendPage(new ColorPage(), _("Color"));
-        nb.appendPage(new ScrollPage(), _("Scrolling"));
-        nb.appendPage(new CompatibilityPage(), _("Compatibility"));
+        addPage(new GeneralPage(this), _("General"));
+        addPage(new CommandPage(), _("Command"));
+        addPage(new ColorPage(), _("Color"));
+        addPage(new ScrollPage(), _("Scrolling"));
+        addPage(new CompatibilityPage(), _("Compatibility"));
         if (isVTEBackgroundDrawEnabled()) {
-            nb.appendPage(new BadgePage(), _("Badge"));
+            addPage(new BadgePage(), _("Badge"));
         }
-        nb.appendPage(new AdvancedPage(), _("Advanced"));
+        addPage(new AdvancedPage(), _("Advanced"));
         add(nb);
     }
 
     ProfilePage getPage(int index) {
-        return cast(ProfilePage) nb.getNthPage(index);
+        return pages[index];
     }
 
 package:
