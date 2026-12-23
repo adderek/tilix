@@ -984,9 +984,7 @@ private:
         });
 
         vte.addOnTilixBell(delegate(string params, VTE term) {
-            if (vte.getMapped()) {
-                onTilixBell(params);
-            }
+            onTilixBell(params);
         });
 
         vte.addOnTilixFoldStart(delegate(string params, VTE term) {
@@ -1395,7 +1393,11 @@ private:
         bool doIcon  = value == SETTINGS_PROFILE_TERMINAL_BELL_ICON_VALUE  || value == SETTINGS_PROFILE_TERMINAL_BELL_ICON_SOUND_VALUE;
         bool doSound = value == SETTINGS_PROFILE_TERMINAL_BELL_SOUND_VALUE || value == SETTINGS_PROFILE_TERMINAL_BELL_ICON_SOUND_VALUE;
 
-        if (!_isFocused) {
+        // In a hidden tab the sound plays now; frame and badge are there when it is shown
+        bool hidden = !vte.getMapped();
+        bool focused = _isFocused && !hidden;
+
+        if (!focused) {
             _bellPending = true;
             vte.queueDraw();
         }
@@ -1414,13 +1416,13 @@ private:
                 soundFile = gsProfile.getString(SETTINGS_PROFILE_BELL_SOUND_FILE_KEY);
             if (soundFile.length > 0) {
                 _bellPlayer.play(soundFile);
-                if (_isFocused && gsProfile.getBoolean(SETTINGS_PROFILE_BELL_FADE_WHEN_FOCUSED_KEY)) {
+                if (focused && gsProfile.getBoolean(SETTINGS_PROFILE_BELL_FADE_WHEN_FOCUSED_KEY)) {
                     int fd = (fadeOverride >= 0) ? fadeOverride : gsProfile.getInt(SETTINGS_PROFILE_BELL_FOCUSED_FADE_DURATION_KEY);
                     _bellPlayer.fadeOut(fd);
                 }
             } else {
-                // No custom sound file — generate a synthetic tone via GStreamer
-                _bellPlayer.playTone();
+                // No custom sound file — play the synthetic melody of this level
+                _bellPlayer.playTone(level);
             }
         }
 
@@ -1432,9 +1434,15 @@ private:
                 _lblBellMsg.show();
         }
 
-        // Desktop notification (only when not focused)
-        if (msg.length > 0 && !_isFocused && gsProfile.getBoolean(SETTINGS_PROFILE_OSC777_SYSTEM_NOTIFY_KEY)) {
-            notifyProcessNotification(format("[%s]", level), msg, uuid);
+        // Desktop notification (only when not focused). While our window is active this
+        // sends none and only counts the message on the sidebar button, so a bell in a
+        // hidden tab of the active window always takes this path.
+        if (msg.length > 0 && !focused) {
+            Window window = cast(Window) getToplevel();
+            bool countOnly = hidden && window !is null && window.isActive();
+            if (countOnly || gsProfile.getBoolean(SETTINGS_PROFILE_OSC777_SYSTEM_NOTIFY_KEY)) {
+                notifyProcessNotification(format("[%s]", level), msg, uuid);
+            }
         }
     }
 

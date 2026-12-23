@@ -7,6 +7,9 @@ module gx.tilix.terminal.bellplayer;
 import std.experimental.logger;
 import std.format;
 
+import gio.Application;
+import gio.Notification;
+
 import glib.URI;
 import glib.c.functions : g_timeout_add, g_source_remove;
 import glib.c.types : GSourceFunc;
@@ -17,6 +20,8 @@ import gstreamer.Element;
 import gstreamer.GStreamer;
 import gstreamer.Parse;
 import gstreamer.c.types : GstState;
+
+import gx.i18n.l10n;
 
 /**
  * Plays BEL sounds via GStreamer with optional volume fade-out.
@@ -65,6 +70,55 @@ private:
         return true;
     }
 
+    extern(C) static int onToneEnd(BellPlayer self) {
+        self._fadeId = 0; // source is removed by returning 0
+        self.stopInternal();
+        return 0;
+    }
+
+    struct Note {
+        int freq; // Hz, 0 = silence
+        int ms;
+    }
+
+    static immutable(Note)[] melody(string level) {
+        static immutable Note[] info = [Note(800, 150)];
+        static immutable Note[] success = [Note(660, 110), Note(0, 30), Note(990, 200)];
+        static immutable Note[] warning = [Note(880, 110), Note(0, 90), Note(880, 110), Note(0, 90), Note(880, 110)];
+        static immutable Note[] error = [Note(440, 180), Note(0, 40), Note(294, 350)];
+        switch (level) {
+            case "success": return success;
+            case "warning": return warning;
+            case "error": return error;
+            default: return info;
+        }
+    }
+
+    /// One audiotestsrc per note, one buffer long each, played in sequence.
+    static string toneDescription(string level, out uint durationMs) {
+        enum rate = 48_000;
+        string desc = "concat name=c ! audioconvert ! audioresample ! volume name=vol volume=0.5 ! autoaudiosink";
+        foreach (note; melody(level)) {
+            durationMs += note.ms;
+            desc ~= format(" audiotestsrc %s samplesperbuffer=%d num-buffers=1 ! audio/x-raw,rate=%d,channels=1 ! c.",
+                note.freq > 0 ? format("wave=sine freq=%d volume=0.5", note.freq) : "wave=silence",
+                rate / 1000 * note.ms, rate);
+        }
+        return desc;
+    }
+
+    /// Tell the user once per process why bells are silent; the log is easily missed.
+    static void notifyUnavailable(string reason) {
+        static bool notified;
+        if (notified) return;
+        notified = true;
+        auto app = Application.getDefault();
+        if (app is null) return;
+        Notification n = new Notification(_("Tilix cannot play the bell sound"));
+        n.setBody(format(_("A GStreamer plugin may be missing (package gst-plugins-good): %s"), reason));
+        app.sendNotification("bell-sound-unavailable", n);
+    }
+
 public:
     ~this() { stopInternal(); }
 
@@ -88,32 +142,28 @@ public:
             errorf("BellPlayer: failed to play '%s': %s", file, e.msg);
             _pipeline = null;
             _volumeEl = null;
+            notifyUnavailable(e.msg);
         }
     }
 
     /**
-     * Play a synthetic beep tone through GStreamer (no file needed).
-     * Uses audiotestsrc to generate a short 800Hz sine wave.
+     * Play a short synthetic melody through GStreamer (no sound file needed).
+     * Each level has its own, so they can be told apart by ear.
      */
-    void playTone() {
+    void playTone(string level = "info") {
         stopInternal();
         ensureGstInit();
         try {
-            string desc = `audiotestsrc wave=sine freq=800 volume=0.5 ! audioconvert ! audioresample ! volume name=vol ! autoaudiosink`;
-            _pipeline = Parse.launch(desc);
+            uint duration;
+            _pipeline = Parse.launch(toneDescription(level, duration));
             if (_pipeline is null) return;
-            if (auto bin = cast(Bin) _pipeline) {
-                _volumeEl = bin.getByName("vol");
-            }
-            _currentVolume = 0.5;
-            if (_volumeEl !is null) _volumeEl.setProperty("volume", _currentVolume);
             _pipeline.setState(GstState.PLAYING);
-            // Auto-fade over 200ms rather than playing indefinitely
-            fadeOut(200);
+            // Generous margin: opening the audio device can take a while
+            _fadeId = g_timeout_add(duration + 1000, cast(GSourceFunc) &onToneEnd, cast(void*) this);
         } catch (Exception e) {
             errorf("BellPlayer: failed to play tone: %s", e.msg);
             _pipeline = null;
-            _volumeEl = null;
+            notifyUnavailable(e.msg);
         }
     }
 
