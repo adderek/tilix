@@ -76,6 +76,7 @@ tilix_sources = [
     'source/gx/tilix/session.d',
     'source/gx/tilix/shortcuts.d',
     'source/gx/tilix/sidebar.d',
+    'source/gx/tilix/usage.d',
     'source/gx/util/array.d',
     'source/gx/util/path.d',
     'source/gx/util/string.d',

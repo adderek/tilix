@@ -22,6 +22,9 @@ import gx.i18n.l10n;
 
 private Application app = null;
 
+/// Called with "prefix.id" each time a registered action is used; null = off
+void delegate(string) onActionUsed = null;
+
 enum SHORTCUT_DISABLED = N_("disabled");
 
 /**
@@ -135,8 +138,17 @@ SimpleAction registerAction(ActionMapIF actionMap, string prefix, string id, str
         action = new SimpleAction(id, parameterType, state);
     }
 
-    if (cbActivate !is null)
+    string usedName = getActionDetailedName(prefix, id);
+    void delegate(GVariant, SimpleAction) cbUsed = delegate(GVariant, SimpleAction) {
+        if (onActionUsed !is null) onActionUsed(usedName);
+    };
+    // Without an activate handler GTK turns activation into a state change
+    if (cbActivate !is null) {
+        action.addOnActivate(cbUsed);
         action.addOnActivate(cbActivate);
+    } else if (cbStateChange !is null) {
+        action.addOnChangeState(cbUsed);
+    }
 
     if (cbStateChange !is null)
         action.addOnChangeState(cbStateChange);

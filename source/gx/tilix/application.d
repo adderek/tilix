@@ -76,6 +76,7 @@ import gx.tilix.shortcuts;
 import gx.tilix.bookmark.manager;
 
 import gx.tilix.prefeditor.prefdialog;
+import gx.tilix.usage;
 
 static import gx.util.array;
 
@@ -395,6 +396,7 @@ private:
             if (cp.preferences) {
                 presentPreferences();
             } else if (cp.quake) {
+                countUsage("quake");
                 AppWindow qw = getQuakeWindow();
                 if (qw !is null) {
                     if (qw.isVisible) {
@@ -484,6 +486,7 @@ private:
 
     void onAppStartup(GApplication) {
         trace("Startup App Signal");
+        startUsage();
         Settings.getDefault.addOnNotify(&handleThemeChange, "gtk-theme-name", ConnectFlags.AFTER);
         loadResources();
         gsDesktop = new GSettings(SETTINGS_DESKTOP_ID);
@@ -546,6 +549,7 @@ private:
 
     void onAppShutdown(GApplication) {
         trace("Quit App Signal");
+        stopUsage();
         if (bmMgr.hasChanged()) {
             bmMgr.save();
         }

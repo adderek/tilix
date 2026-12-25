@@ -152,6 +152,7 @@ import gx.tilix.terminal.util;
 import gx.tilix.terminal.monitor;
 import gx.tilix.terminal.activeprocess;
 import gx.tilix.terminal.bellplayer;
+import gx.tilix.usage;
 
 /**
 * When dragging over VTE, specifies which quandrant new terminal
@@ -304,7 +305,6 @@ private:
     TerminalURLMatch match;
 
     //Track last time bell was shown
-    long bellStart = 0;
     bool deferShowBell;
     uint timeoutID;
 
@@ -315,23 +315,13 @@ private:
     // OSC 777 tilix-bell message badge (title bar label)
     Label _lblBellMsg;
 
-    // Foldable section tracking (tilix-fold-start / tilix-fold-end)
-    enum FoldStatus { none, success, warning, error_ }
-
-    struct FoldSection {
+    // Folds live in VTE. Kept here is only what group auto-collapse needs:
+    // the latest fold of each group.
+    struct FoldRef {
         string id;
-        string title;
-        string summary;
-        string group;
-        string[] tags;
         long headerRow = -1;
-        long endRow    = -1;
-        bool collapsed = false;
-        FoldStatus status = FoldStatus.none;
     }
-    FoldSection[string] _folds;
-    FoldSection[] _foldHistory;
-    string[string] _groupLatest;  // group name → id of latest (currently unfolded) fold
+    FoldRef[string] _groupLatest;
 
     // Fold diagnostic log — lazy-opened on first fold event
     File _foldDiagLog;
@@ -655,32 +645,17 @@ private:
         //Fold recovery actions, no shortcuts, context menu only
         saFoldCollapseAll = registerAction(group, ACTION_PREFIX, ACTION_FOLD_COLLAPSE_ALL, null, delegate(GVariant, SimpleAction) {
             vte.tilixSetAllFoldsCollapsed(true);
-            // VTE emits no signal for a bulk collapse/expand; sync the D mirror ourselves.
-            foreach (id, ref fold; _folds) {
-                if (fold.endRow > fold.headerRow + 1) fold.collapsed = true;
-            }
-            foreach (ref fold; _foldHistory) {
-                if (fold.endRow > fold.headerRow + 1) fold.collapsed = true;
-            }
             tracef("Collapsed all folds");
         });
         saFoldExpandAll = registerAction(group, ACTION_PREFIX, ACTION_FOLD_EXPAND_ALL, null, delegate(GVariant, SimpleAction) {
             vte.tilixSetAllFoldsCollapsed(false);
-            foreach (id, ref fold; _folds) {
-                if (fold.endRow > fold.headerRow + 1) fold.collapsed = false;
-            }
-            foreach (ref fold; _foldHistory) {
-                if (fold.endRow > fold.headerRow + 1) fold.collapsed = false;
-            }
             tracef("Expanded all folds");
         });
         saFoldCloseInnermost = registerAction(group, ACTION_PREFIX, ACTION_FOLD_CLOSE_INNERMOST, null, delegate(GVariant, SimpleAction) {
-            // VTE emits tilix-fold-end (summary=aborted), which updates the D mirror.
             vte.tilixCloseInnermostFold();
             tracef("Closed innermost fold");
         });
         saFoldCloseAll = registerAction(group, ACTION_PREFIX, ACTION_FOLD_CLOSE_ALL, null, delegate(GVariant, SimpleAction) {
-            // VTE emits tilix-fold-end (summary=aborted) per fold, which updates the D mirror.
             vte.tilixCloseAllFolds();
             tracef("Closed all open folds");
         });
@@ -1010,7 +985,7 @@ private:
         }
         //Event handlers
         vteHandlers ~= vte.addOnChildExited(&onTerminalChildExited);
-        vte.addOnBell(delegate(VTE) {
+        vteHandlers ~= vte.addOnBell(delegate(VTE) {
             // Originally planned on not showing bell when window is not active but too many edge cases
             // like window is active in different monitor, window is visible but not active, just a message
             // to deal with IMHO. Notifications right solution for that
@@ -1022,21 +997,19 @@ private:
             }
         });
 
-        vte.addOnTilixBell(delegate(string params, VTE term) {
+        vteHandlers ~= vte.addOnTilixBell(delegate(string params, VTE term) {
             onTilixBell(params);
         });
 
-        vte.addOnTilixFoldStart(delegate(string params, VTE term) {
+        vteHandlers ~= vte.addOnTilixFoldStart(delegate(string params, VTE term) {
             onTilixFoldStart(params);
         });
 
-        vte.addOnTilixFoldEnd(delegate(string params, VTE term) {
-            onTilixFoldEnd(params);
+        vteHandlers ~= vte.addOnTilixFoldEnd(delegate(string params, VTE term) {
+            writeFoldDiag("FOLD_END", params);
         });
 
-        vte.addOnTilixFoldsCleared(delegate(VTE term) {
-            _folds.clear();
-            _foldHistory.length = 0;
+        vteHandlers ~= vte.addOnTilixFoldsCleared(delegate(VTE term) {
             _groupLatest.clear();
         });
 
@@ -1335,6 +1308,7 @@ private:
 
     void showBell() {
         deferShowBell = false;
+        countUsage("bell");
         string value = gsProfile.getString(SETTINGS_PROFILE_TERMINAL_BELL_KEY);
         bool doIcon = value == SETTINGS_PROFILE_TERMINAL_BELL_ICON_VALUE || value == SETTINGS_PROFILE_TERMINAL_BELL_ICON_SOUND_VALUE;
         bool doSound = value == SETTINGS_PROFILE_TERMINAL_BELL_SOUND_VALUE || value == SETTINGS_PROFILE_TERMINAL_BELL_ICON_SOUND_VALUE;
@@ -1350,8 +1324,6 @@ private:
                 spBell.show();
                 spBell.start();
             }
-            bellStart = Clock.currStdTime();
-            // spBell now persists until terminal is focused; no auto-hide timeout
         }
 
         if (doSound) {
@@ -1371,12 +1343,31 @@ private:
             }
             // When no custom file, VTE's audible bell handles system beep (see applyPreference)
         }
+        hideBellLater();
     }
 
-    // Clear bell pending state and optionally fade/stop bell sound when terminal gains focus
-    void clearBellPending() {
-        if (!_bellPending && !_bellPlayer.isPlaying() && !_lblBellMsg.getVisible() && !spBell.getVisible()) return;
-        _bellPending = false;
+    /*
+     * Spinner and message stay until the terminal gains focus. A terminal that
+     * already has it gets no such event, so there they go after 5 seconds.
+     */
+    void hideBellLater() {
+        if (timeoutID > 0) {
+            g_source_remove(timeoutID);
+            timeoutID = 0;
+        }
+        if (_isFocused && (spBell.getVisible() || _lblBellMsg.getVisible())) {
+            timeoutID = g_timeout_add(5000, cast(GSourceFunc)&hideBellCallback, cast(void*)this);
+        }
+    }
+
+    extern(C) static int hideBellCallback(Terminal terminal) {
+        terminal.timeoutID = 0;
+        // Focus lost meanwhile: leave them, the user may not have seen them
+        if (terminal._isFocused) terminal.hideBellIndicators();
+        return 0;
+    }
+
+    void hideBellIndicators() {
         if (spBell.getVisible()) {
             spBell.stop();
             spBell.hide();
@@ -1384,6 +1375,13 @@ private:
         if (_lblBellMsg.getVisible()) {
             _lblBellMsg.hide();
         }
+    }
+
+    // Clear bell pending state and optionally fade/stop bell sound when terminal gains focus
+    void clearBellPending() {
+        if (!_bellPending && !_bellPlayer.isPlaying() && !_lblBellMsg.getVisible() && !spBell.getVisible()) return;
+        _bellPending = false;
+        hideBellIndicators();
         if (_bellPlayer.isPlaying()) {
             bool doFade = gsProfile.getBoolean(SETTINGS_PROFILE_BELL_FADE_ON_FOCUS_KEY);
             if (doFade) {
@@ -1419,6 +1417,8 @@ private:
             }
         }
 
+        countUsage("bell-osc777");
+
         // Determine per-level sound key, fall back to regular bell sound
         string soundKey;
         switch (level) {
@@ -1446,7 +1446,6 @@ private:
                 spBell.show();
                 spBell.start();
             }
-            bellStart = Clock.currStdTime();
         }
 
         if (doSound) {
@@ -1472,6 +1471,7 @@ private:
             if (!_lblBellMsg.getVisible())
                 _lblBellMsg.show();
         }
+        hideBellLater();
 
         // Desktop notification (only when not focused). While our window is active this
         // sends none and only counts the message on the sidebar button, so a bell in a
@@ -1515,54 +1515,14 @@ private:
         }
     }
 
-    void writeFoldDiagStart(FoldSection fold) {
+    // Event and its raw params (id, title, group, row, summary, status, tags)
+    void writeFoldDiag(string event, string params) {
         if (!ensureFoldDiagLog()) return;
         import std.datetime.systime : Clock;
         try {
-            _foldDiagLog.writefln("FOLD_START | time=%s | id=%s | title=%s | headerRow=%s",
-                                  Clock.currTime.toISOExtString(), fold.id, fold.title, fold.headerRow);
+            _foldDiagLog.writefln("%s | time=%s | %s", event, Clock.currTime.toISOExtString(), params);
             _foldDiagLog.flush();
         } catch (Exception) {}
-    }
-
-    void writeFoldDiagEnd(FoldSection fold) {
-        if (!ensureFoldDiagLog()) return;
-        import std.datetime.systime : Clock;
-        try {
-            bool isEmpty = fold.endRow <= fold.headerRow + 1;
-            _foldDiagLog.writefln("FOLD_END   | time=%s | id=%s | headerRow=%s | endRow=%s | empty=%s | summary=%s | status=%s | tags=%s",
-                                  Clock.currTime.toISOExtString(), fold.id, fold.headerRow,
-                                  fold.endRow, isEmpty, fold.summary, fold.status, fold.tags.join(","));
-            // Capture content
-            _foldDiagLog.writefln("CONTENT_BEGIN | id=%s", fold.id);
-            if (!isEmpty) {
-                try {
-                    ArrayG attr = new ArrayG(false, false, 16);
-                    long cols = vte.getColumnCount();
-                    string content = vte.getTextRange(fold.headerRow + 1, 0,
-                                                      fold.endRow - 1, cols - 1,
-                                                      null, null, attr);
-                    if (content.length > 0)
-                        _foldDiagLog.write(content);
-                    else
-                        _foldDiagLog.writeln("(no text captured)");
-                } catch (Exception ce) {
-                    _foldDiagLog.writefln("(capture error: %s)", ce.msg);
-                }
-            } else {
-                _foldDiagLog.writeln("(empty fold)");
-            }
-            _foldDiagLog.writeln("CONTENT_END");
-            _foldDiagLog.writeln();
-            _foldDiagLog.flush();
-        } catch (Exception) {}
-    }
-
-    // Append a finished fold to _foldHistory, capping at 1024 entries.
-    void archiveFold(FoldSection f) {
-        if (_foldHistory.length >= 1024)
-            _foldHistory = _foldHistory[1 .. $];
-        _foldHistory ~= f;
     }
 
     // Handle OSC 777 ; tilix-fold-start ; params BEL
@@ -1572,113 +1532,32 @@ private:
     // in that group is collapsed; other folds in the group keep their state.
     void onTilixFoldStart(string params) {
         import std.conv : to;
-        string id, title, group;
+        string id, group;
         long row = -1;
         foreach (part; params.split(";")) {
             auto idx = part.indexOf("=");
             if (idx < 0) continue;
-            string key = part[0 .. idx];
             string val = part[idx + 1 .. $];
-            switch (key) {
+            switch (part[0 .. idx]) {
                 case "id":    id = val;    break;
-                case "title": title = val; break;
                 case "group": group = val; break;
                 case "row":   try { row = val.to!long; } catch (Exception) {} break;
                 default: break;
             }
         }
         if (id.length == 0) return;
-        // Archive existing fold to history before overwriting
-        if (id in _folds) {
-            auto existing = _folds[id];
-            if (existing.endRow >= 0)
-                archiveFold(existing);
-        }
-        // Group semantics: collapse previous latest, new fold starts unfolded
-        if (group.length > 0) {
-            if (group in _groupLatest) {
-                string prevId = _groupLatest[group];
-                if (prevId != id) {
-                    if (prevId in _folds) {
-                        _folds[prevId].collapsed = true;
-                        vte.tilixSetFoldState(prevId, _folds[prevId].headerRow, true);
-                    } else {
-                        // prev fold may have been archived to history (ID reused); use newest match
-                        foreach_reverse (ref hfold; _foldHistory) {
-                            if (hfold.id == prevId && hfold.endRow >= 0 && !hfold.collapsed) {
-                                hfold.collapsed = true;
-                                vte.tilixSetFoldState(prevId, hfold.headerRow, true);
-                                break;
-                            }
-                        }
-                    }
-                }
-            }
-            _groupLatest[group] = id;
-        }
-        FoldSection s;
-        s.id        = id;
-        s.title     = title;
-        s.group     = group;
-        s.headerRow = row;
-        s.collapsed = false;
-        s.endRow    = -1;
-        _folds[id] = s;
-        // Cap _folds at 2048: remove ended folds until length <= 1024
-        if (_folds.length > 2048) {
-            string[] toRemove;
-            foreach (fid, ref fold; _folds) {
-                if (fold.endRow >= 0) {
-                    toRemove ~= fid;
-                    if (_folds.length - toRemove.length <= 1024) break;
-                }
-            }
-            foreach (fid; toRemove) {
-                // Also remove matching _groupLatest entries
-                foreach (grp, gid; _groupLatest) {
-                    if (gid == fid) _groupLatest.remove(grp);
-                }
-                _folds.remove(fid);
-            }
-        }
-        writeFoldDiagStart(s);
-    }
+        countUsage("fold");
+        writeFoldDiag("FOLD_START", params);
+        if (group.length == 0) return;
 
-    // Handle OSC 777 ; tilix-fold-end ; params BEL
-    // params format: "id=X;summary=Y;row=N"
-    void onTilixFoldEnd(string params) {
-        import std.conv : to;
-        string id, summary, statusStr, tagsStr;
-        long row = -1;
-        foreach (part; params.split(";")) {
-            auto idx = part.indexOf("=");
-            if (idx < 0) continue;
-            string key = part[0 .. idx];
-            string val = part[idx + 1 .. $];
-            switch (key) {
-                case "id":      id = val;         break;
-                case "summary": summary = val;    break;
-                case "status":  statusStr = val;  break;
-                case "tags":    tagsStr = val;    break;
-                case "row":     try { row = val.to!long; } catch (Exception) {} break;
-                default: break;
-            }
+        // Collapse the previous latest fold of the group; this one starts unfolded
+        if (auto prev = group in _groupLatest) {
+            if (prev.id != id) vte.tilixSetFoldState(prev.id, prev.headerRow, true);
+        } else if (_groupLatest.length >= 1024) {
+            // Group names come from terminal output: keep them bounded
+            _groupLatest.clear();
         }
-        if (id.length == 0 || id !in _folds) return;
-        _folds[id].endRow  = row;
-        _folds[id].summary = summary;
-        _folds[id].status  = parseFoldStatus(statusStr);
-        _folds[id].tags    = tagsStr.length > 0 ? tagsStr.split(",") : [];
-        writeFoldDiagEnd(_folds[id]);
-    }
-
-    static FoldStatus parseFoldStatus(string s) {
-        switch (s) {
-            case "success": return FoldStatus.success;
-            case "warning": return FoldStatus.warning;
-            case "error":   return FoldStatus.error_;
-            default:        return FoldStatus.none;
-        }
+        _groupLatest[group] = FoldRef(id, row);
     }
 
     /**
@@ -1689,6 +1568,7 @@ private:
         string uuid = prfMgr.findProfileForState(gst.currentUsername, gst.currentHostname, gst.currentDirectory);
         if (uuid.length > 0) {
             tracef("Automatically switching profile to %s", uuid);
+            countUsage("profile-auto-switch");
             // If defaultProfileUUID is not already set, update it with last profile
             if (_defaultProfileUUID.length == 0) {
                 _defaultProfileUUID = _activeProfileUUID;
@@ -2147,6 +2027,7 @@ private:
      * being the complete match, similar idea to args in command line
      */
     void processTrigger(TerminalTrigger trigger, string[] groups) {
+        countUsage("trigger");
 
         string[string] getParameters(string triggerParameters) {
             string[string] result;
@@ -2473,28 +2354,11 @@ private:
                     dragBegin(list, GdkDragAction.MOVE, MouseButton.PRIMARY, event);
                     return true;
                 } else {
-                    // Fold toggle click: VTE owns hit-test and toggle (its records
-                    // survive rewrap resizes that clear the D-side mirror).
+                    // Fold toggle click: VTE owns the records, hit-test and toggle.
                     auto row = vte.tilixToggleFoldAt(event.button.x, event.button.y);
                     if (row >= 0) {
                         tracef("Toggled fold at row %s", row);
-                        // Best-effort: keep the D mirror's collapsed flag in sync.
-                        bool synced = false;
-                        foreach (id, ref fold; _folds) {
-                            if (fold.headerRow == row) {
-                                fold.collapsed = !fold.collapsed;
-                                synced = true;
-                                break;
-                            }
-                        }
-                        if (!synced) {
-                            foreach_reverse (ref fold; _foldHistory) {
-                                if (fold.headerRow == row) {
-                                    fold.collapsed = !fold.collapsed;
-                                    break;
-                                }
-                            }
-                        }
+                        countUsage("fold-toggle");
                         return true;
                     }
                     return false;
@@ -2540,6 +2404,7 @@ private:
     }
 
     void openURI(TerminalURLMatch urlMatch) {
+        countUsage("open-link");
         tracef("Match information URI: %s. Flavor: %d", urlMatch.match, urlMatch.flavor);
 
         string uri = urlMatch.match;
@@ -4334,22 +4199,6 @@ private:
         // --- vte_fold_state.txt ---
         write(buildPath(dir, "vte_fold_state.txt"), vte.tilixGetFoldDebugInfo());
 
-        // --- fold_sections.txt ---
-        string foldState;
-        foldState ~= format("active_folds=%d\nhistory_folds=%d\n\n", _folds.length, _foldHistory.length);
-        foreach (id, fold; _folds) {
-            foldState ~= format("[fold:%s]\ntitle=%s\ngroup=%s\nheader_row=%d\nend_row=%d\ncollapsed=%d\n\n",
-                fold.id, fold.title, fold.group, fold.headerRow, fold.endRow, fold.collapsed ? 1 : 0);
-        }
-        if (_foldHistory.length > 0) {
-            foldState ~= "[history]\n";
-            foreach (fold; _foldHistory) {
-                foldState ~= format("id=%s title=%s header=%d end=%d collapsed=%d\n",
-                    fold.id, fold.title, fold.headerRow, fold.endRow, fold.collapsed ? 1 : 0);
-            }
-        }
-        write(buildPath(dir, "fold_sections.txt"), foldState);
-
         // --- screen_text.txt ---
         try {
             import glib.ArrayG : ArrayG;
@@ -4547,6 +4396,7 @@ public:
             ProcessMonitor.instance.onChildProcess.disconnect(&childProcessEvent);
         }
         stopProcess();
+        _bellPlayer.stop();
         tilix.onThemeChange.disconnect(&onThemeChanged);
         prfMgr.onDelete.disconnect(&onProfileDeleted);
         if (timeoutID > 0) {
