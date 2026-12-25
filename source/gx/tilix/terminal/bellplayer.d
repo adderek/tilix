@@ -6,30 +6,38 @@ module gx.tilix.terminal.bellplayer;
 
 import std.experimental.logger;
 import std.format;
+import std.string : fromStringz;
 
 import gio.Application;
 import gio.Notification;
 
+import glib.ErrorG;
 import glib.URI;
 import glib.c.functions : g_timeout_add, g_source_remove;
 import glib.c.types : GSourceFunc;
 
 import gobject.ObjectG;
 import gstreamer.Bin;
+import gstreamer.Bus;
 import gstreamer.Element;
 import gstreamer.GStreamer;
+import gstreamer.Message;
 import gstreamer.Parse;
-import gstreamer.c.types : GstState;
+import gstreamer.c.types : GstMessageType, GstState;
 
 import gx.i18n.l10n;
 
 /**
  * Plays BEL sounds via GStreamer with optional volume fade-out.
+ *
+ * The owner must call stop() before dropping the player: the fade timer and the
+ * bus watch hold a raw pointer to it, which the GC does not see.
  */
 class BellPlayer {
 private:
     Element _pipeline;
     Element _volumeEl;
+    Bus _bus;
     uint _fadeId = 0;
     double _currentVolume = 1.0;
     double _fadeStep = 0.0;
@@ -48,6 +56,10 @@ private:
         if (_fadeId > 0) {
             g_source_remove(_fadeId);
             _fadeId = 0;
+        }
+        if (_bus !is null) {
+            _bus.removeWatch();
+            _bus = null;
         }
         if (_pipeline !is null) {
             _pipeline.setState(GstState.NULL);
@@ -70,10 +82,28 @@ private:
         return true;
     }
 
-    extern(C) static int onToneEnd(BellPlayer self) {
-        self._fadeId = 0; // source is removed by returning 0
-        self.stopInternal();
-        return 0;
+    /// Start the pipeline and release it, and the audio device, when it ends or fails.
+    void start() {
+        _bus = _pipeline.getBus();
+        _bus.addWatch(delegate(Message msg) {
+            switch (msg.type()) {
+                case GstMessageType.EOS:
+                    stopInternal();
+                    return false;
+                case GstMessageType.ERROR:
+                    ErrorG err;
+                    string details;
+                    msg.parseError(err, details);
+                    string reason = err is null ? details : fromStringz(err.getErrorGStruct().message).idup;
+                    errorf("BellPlayer: playback failed: %s", reason);
+                    stopInternal();
+                    notifyUnavailable(reason);
+                    return false;
+                default:
+                    return true;
+            }
+        });
+        _pipeline.setState(GstState.PLAYING);
     }
 
     struct Note {
@@ -95,11 +125,10 @@ private:
     }
 
     /// One audiotestsrc per note, one buffer long each, played in sequence.
-    static string toneDescription(string level, out uint durationMs) {
+    static string toneDescription(string level) {
         enum rate = 48_000;
         string desc = "concat name=c ! audioconvert ! audioresample ! volume name=vol volume=0.5 ! autoaudiosink";
         foreach (note; melody(level)) {
-            durationMs += note.ms;
             desc ~= format(" audiotestsrc %s samplesperbuffer=%d num-buffers=1 ! audio/x-raw,rate=%d,channels=1 ! c.",
                 note.freq > 0 ? format("wave=sine freq=%d volume=0.5", note.freq) : "wave=silence",
                 rate / 1000 * note.ms, rate);
@@ -120,8 +149,6 @@ private:
     }
 
 public:
-    ~this() { stopInternal(); }
-
     bool isPlaying() { return _pipeline !is null; }
 
     void play(string file) {
@@ -137,11 +164,10 @@ public:
             }
             _currentVolume = 1.0;
             if (_volumeEl !is null) _volumeEl.setProperty("volume", _currentVolume);
-            _pipeline.setState(GstState.PLAYING);
+            start();
         } catch (Exception e) {
             errorf("BellPlayer: failed to play '%s': %s", file, e.msg);
-            _pipeline = null;
-            _volumeEl = null;
+            stopInternal();
             notifyUnavailable(e.msg);
         }
     }
@@ -154,15 +180,12 @@ public:
         stopInternal();
         ensureGstInit();
         try {
-            uint duration;
-            _pipeline = Parse.launch(toneDescription(level, duration));
+            _pipeline = Parse.launch(toneDescription(level));
             if (_pipeline is null) return;
-            _pipeline.setState(GstState.PLAYING);
-            // Generous margin: opening the audio device can take a while
-            _fadeId = g_timeout_add(duration + 1000, cast(GSourceFunc) &onToneEnd, cast(void*) this);
+            start();
         } catch (Exception e) {
             errorf("BellPlayer: failed to play tone: %s", e.msg);
-            _pipeline = null;
+            stopInternal();
             notifyUnavailable(e.msg);
         }
     }
